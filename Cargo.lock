@@ -10,6 +10,7 @@ version = "0.1.0"
 name = "lfu_cache"
 version = "0.1.0"
 dependencies = [
+ "cache_core",
  "linked_list",
 ]
 
