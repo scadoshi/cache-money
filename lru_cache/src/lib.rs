@@ -29,11 +29,7 @@ pub struct LruCache<K, V> {
     capacity: NonZeroUsize,
 }
 
-impl<K, V> LruCache<K, V>
-where
-    K: PartialEq + Eq + Hash + Clone + Default,
-    V: Clone + PartialEq + Eq + Default,
-{
+impl<K: Eq + Hash, V> LruCache<K, V> {
     /// Creates an empty cache that holds at most `capacity` entries.
     pub fn new(capacity: NonZeroUsize) -> Self {
         Self {
@@ -43,6 +39,7 @@ where
         }
     }
 
+    /// Returns how many entries are stored.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -61,7 +58,7 @@ where
             std::mem::swap(&mut value, &mut old.value);
             self.recency
                 .move_to_front(old.slot)
-                .expect("entry slot should be live in recency");
+                .expect("recency contains every entry");
             return InsertOutcome::Replaced(value);
         }
         let key = Rc::new(key);
@@ -86,18 +83,16 @@ where
 
     /// Returns the value for `key` and marks it most recently used.
     pub fn get(&mut self, key: &K) -> Option<&V> {
-        self.entries.get(key).map(|e| {
-            self.recency.move_to_front(e.slot);
-            &e.value
-        })
+        let entry = self.entries.get(key)?;
+        self.recency.move_to_front(entry.slot);
+        Some(&entry.value)
     }
 
     /// Removes `key` and frees its slot in the recency list, returning its value.
     pub fn remove(&mut self, key: &K) -> Option<V> {
-        self.entries.remove(key).map(|r| {
-            self.recency.remove(r.slot);
-            r.value
-        })
+        let entry = self.entries.remove(key)?;
+        self.recency.remove(entry.slot);
+        Some(entry.value)
     }
 }
 
