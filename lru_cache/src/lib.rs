@@ -2,6 +2,8 @@ use std::{collections::HashMap, hash::Hash, num::NonZeroUsize, rc::Rc};
 
 use linked_list::{LinkedList, Slot};
 
+use cache_core::InsertOutcome;
+
 /// A cached value and the slot of its key in the recency list.
 #[derive(Debug, Default)]
 pub struct Entry<V> {
@@ -27,17 +29,6 @@ pub struct LruCache<K, V> {
     capacity: NonZeroUsize,
 }
 
-/// What an insert did to the cache.
-#[derive(Debug, PartialEq, Eq)]
-pub enum InsertOutcome<T> {
-    /// The key was new and there was room for it.
-    Inserted,
-    /// The key was already cached; holds its previous value.
-    Replaced(T),
-    /// The key was new and the cache was full; holds the least recently used value that was dropped.
-    Evicted(T),
-}
-
 impl<K, V> LruCache<K, V>
 where
     K: PartialEq + Eq + Hash + Clone + Default,
@@ -50,6 +41,10 @@ where
             recency: LinkedList::new(),
             capacity,
         }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
     }
 
     /// Returns true when no entries are stored.
