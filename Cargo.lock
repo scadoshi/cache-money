@@ -3,8 +3,15 @@
 version = 4
 
 [[package]]
+name = "cache_core"
+version = "0.1.0"
+
+[[package]]
 name = "lfu_cache"
 version = "0.1.0"
+dependencies = [
+ "linked_list",
+]
 
 [[package]]
 name = "linked_list"
@@ -14,5 +21,6 @@ version = "0.1.0"
 name = "lru_cache"
 version = "0.1.0"
 dependencies = [
+ "cache_core",
  "linked_list",
 ]

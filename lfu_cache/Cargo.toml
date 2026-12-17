@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+linked_list = { version = "0.1.0", path = "../linked_list" }
 
 [lib]
 path = "src/lib.rs"
