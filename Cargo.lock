@@ -13,3 +13,6 @@ version = "0.1.0"
 [[package]]
 name = "lru_cache"
 version = "0.1.0"
+dependencies = [
+ "linked_list",
+]
