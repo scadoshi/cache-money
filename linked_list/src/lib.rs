@@ -40,6 +40,13 @@ impl<T> Node<T> {
         self.generation = generation;
         self
     }
+
+    pub fn vacate(&mut self) -> Option<T> {
+        self.bump_generation();
+        self.previous = None;
+        self.next = None;
+        self.value.take()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,7 +56,7 @@ pub struct Slot {
 }
 
 impl Slot {
-    fn new(index: usize) -> Self {
+    pub fn new(index: usize) -> Self {
         Self {
             index,
             generation: Generation::default(),
@@ -61,8 +68,8 @@ impl Slot {
 pub struct LinkedList<T> {
     nodes: Vec<Node<T>>,
     len: usize,
-    head: usize,
-    tail: usize,
+    head: Option<usize>,
+    tail: Option<usize>,
     free: Vec<usize>,
 }
 
@@ -77,8 +84,8 @@ impl<T> LinkedList<T> {
         Self {
             nodes: Vec::new(),
             len: 0,
-            head: 0,
-            tail: 0,
+            head: None,
+            tail: None,
             free: Vec::new(),
         }
     }
@@ -87,11 +94,23 @@ impl<T> LinkedList<T> {
         self.len == 0
     }
 
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn head(&self) -> usize {
+        self.head.expect("head on empty")
+    }
+
+    pub fn tail(&self) -> usize {
+        self.tail.expect("tail on empty")
+    }
+
     fn store(&mut self, new: Node<T>) -> Slot {
         let index = self.free.pop().unwrap_or(self.nodes.len());
-        if let Some(old) = self.nodes.get_mut(index) {
-            *old = new.with_generation(old.generation.next());
-            old.to_slot(index)
+        if let Some(node) = self.nodes.get_mut(index) {
+            *node = new.with_generation(node.generation);
+            node.to_slot(index)
         } else {
             self.nodes.push(new);
             Slot::new(index)
@@ -99,53 +118,51 @@ impl<T> LinkedList<T> {
     }
 
     pub fn push_front(&mut self, value: T) -> Slot {
-        let empty = self.is_empty();
-        let new = Node::new(None, (!empty).then_some(self.head), value);
+        let new = Node::new(None, self.head, value);
         let slot = self.store(new);
-        if empty {
-            self.tail = slot.index;
+        if self.is_empty() {
+            self.tail = Some(slot.index);
         } else {
-            self.nodes[self.head].previous = Some(slot.index);
+            let head = self.head();
+            self.nodes[head].previous = Some(slot.index);
         }
-        self.head = slot.index;
+        self.head = Some(slot.index);
         self.len += 1;
         slot
     }
 
     pub fn push_back(&mut self, value: T) -> Slot {
-        let empty = self.is_empty();
-        let new = Node::new((!empty).then_some(self.tail), None, value);
+        let new = Node::new(self.tail, None, value);
         let slot = self.store(new);
-        if empty {
-            self.head = slot.index;
+        if self.is_empty() {
+            self.head = Some(slot.index);
         } else {
-            self.nodes[self.tail].next = Some(slot.index);
+            let tail = self.tail();
+            self.nodes[tail].next = Some(slot.index);
         }
-        self.tail = slot.index;
+        self.tail = Some(slot.index);
         self.len += 1;
         slot
     }
 
     pub fn remove(&mut self, slot: Slot) -> Option<T> {
-        let Node {
-            previous,
-            next,
-            value,
-            ..
-        } = self
+        let (previous, next) = self
             .nodes
-            .get_mut(slot.index)
-            .filter(|n| n.generation == slot.generation)?;
-        let value = value.take()?;
-        match (*previous, *next) {
-            (None, None) => (),
+            .get(slot.index)
+            .filter(|n| n.generation == slot.generation)
+            .map(|n| (n.previous, n.next))?;
+        match (previous, next) {
+            (None, None) => {
+                self.head = None;
+                self.tail = None;
+            }
             (None, Some(next)) => {
                 self.nodes[next].previous = None;
-                self.head = next;
+                self.head = Some(next);
             }
             (Some(previous), None) => {
                 self.nodes[previous].next = None;
-                self.tail = previous;
+                self.tail = Some(previous);
             }
             (Some(previous), Some(next)) => {
                 self.nodes[previous].next = Some(next);
@@ -154,7 +171,7 @@ impl<T> LinkedList<T> {
         }
         self.free.push(slot.index);
         self.len -= 1;
-        Some(value)
+        self.nodes[slot.index].vacate()
     }
 
     pub fn get(&self, slot: Slot) -> Option<&T> {
@@ -176,14 +193,14 @@ impl<T> LinkedList<T> {
         if node.value.is_none() || node.generation != slot.generation {
             return None;
         }
-        if self.head == slot.index {
+        if self.head.is_some_and(|h| h == slot.index) {
             return Some(());
         }
         match (node.previous, node.next) {
-            (None, _) => unreachable!("non head node must have previous"),
+            (None, _) => unreachable!("non-head node must have previous"),
             (Some(previous), None) => {
                 self.nodes[previous].next = None; // neighbor becomes tail
-                self.tail = previous;
+                self.tail = Some(previous);
             }
             (Some(previous), Some(next)) => {
                 self.nodes[previous].next = Some(next); // neighbors join
@@ -191,9 +208,10 @@ impl<T> LinkedList<T> {
             }
         }
         self.nodes[slot.index].previous = None; // node becomes head
-        self.nodes[slot.index].next = Some(self.head);
-        self.nodes[self.head].previous = Some(slot.index); // head becomes neighbor
-        self.head = slot.index;
+        self.nodes[slot.index].next = self.head;
+        let head = self.head();
+        self.nodes[head].previous = Some(slot.index); // head becomes neighbor
+        self.head = Some(slot.index);
         Some(())
     }
 
@@ -202,25 +220,62 @@ impl<T> LinkedList<T> {
         if node.value.is_none() || node.generation != slot.generation {
             return None;
         }
-        if self.tail == slot.index {
+        if self.tail == Some(slot.index) {
             return Some(());
         }
         match (node.previous, node.next) {
-            (_, None) => unreachable!("non tail node must have next"),
+            (_, None) => unreachable!("non-tail node must have next"),
             (None, Some(next)) => {
                 self.nodes[next].previous = None; // neighbor becomes head
-                self.head = next;
+                self.head = Some(next);
             }
             (Some(previous), Some(next)) => {
                 self.nodes[previous].next = Some(next); // neighbors join
                 self.nodes[next].previous = Some(previous);
             }
         }
-        self.nodes[slot.index].previous = Some(self.tail); // node becomes tail
+        self.nodes[slot.index].previous = self.tail; // node becomes tail
         self.nodes[slot.index].next = None;
-        self.nodes[self.tail].next = Some(slot.index); // tail becomes neighbor
-        self.tail = slot.index;
+        let tail = self.tail();
+        self.nodes[tail].next = Some(slot.index); // tail becomes neighbor
+        self.tail = Some(slot.index);
         Some(())
+    }
+
+    pub fn pop_front(&mut self) -> Option<T> {
+        if self.is_empty() {
+            return None;
+        }
+        let head = self.head();
+        if let Some(next) = self.nodes[head].next {
+            self.nodes[next].previous = None;
+            self.head = Some(next);
+        } else {
+            self.head = None;
+            self.tail = None;
+        }
+        let value = self.nodes[head].vacate();
+        self.free.push(head);
+        self.len -= 1;
+        value
+    }
+
+    pub fn pop_back(&mut self) -> Option<T> {
+        if self.is_empty() {
+            return None;
+        }
+        let tail = self.tail();
+        if let Some(previous) = self.nodes[tail].previous {
+            self.nodes[previous].next = None;
+            self.tail = Some(previous);
+        } else {
+            self.head = None;
+            self.tail = None;
+        }
+        let value = self.nodes[tail].vacate();
+        self.free.push(tail);
+        self.len -= 1;
+        value
     }
 }
 
@@ -231,7 +286,7 @@ mod tests {
     /// Values from head to tail, following `next` links.
     fn forward<T: Clone>(list: &LinkedList<T>) -> Vec<T> {
         let mut values = Vec::new();
-        let mut current = (!list.is_empty()).then_some(list.head);
+        let mut current = list.head;
         while let Some(slot) = current {
             let node = &list.nodes[slot];
             values.push(node.value.clone().expect("live node has a value"));
@@ -247,7 +302,7 @@ mod tests {
     /// Values from tail to head, following `previous` links.
     fn backward<T: Clone>(list: &LinkedList<T>) -> Vec<T> {
         let mut values = Vec::new();
-        let mut current = (!list.is_empty()).then_some(list.tail);
+        let mut current = list.tail;
         while let Some(slot) = current {
             let node = &list.nodes[slot];
             values.push(node.value.clone().expect("live node has a value"));
@@ -267,9 +322,12 @@ mod tests {
         let mut reversed = expected.to_vec();
         reversed.reverse();
         assert_eq!(backward(list), reversed);
-        if !list.is_empty() {
-            assert_eq!(list.nodes[list.head].previous, None);
-            assert_eq!(list.nodes[list.tail].next, None);
+        if list.is_empty() {
+            assert_eq!(list.head, None);
+            assert_eq!(list.tail, None);
+        } else {
+            assert_eq!(list.nodes[list.head()].previous, None);
+            assert_eq!(list.nodes[list.tail()].next, None);
         }
     }
 
@@ -284,8 +342,8 @@ mod tests {
     fn single_push_front_is_head_and_tail() {
         let mut list = LinkedList::new();
         let slot = list.push_front(1);
-        assert_eq!(list.head, slot.index);
-        assert_eq!(list.tail, slot.index);
+        assert_eq!(list.head, Some(slot.index));
+        assert_eq!(list.tail, Some(slot.index));
         assert_order(&list, &[1]);
     }
 
@@ -293,8 +351,8 @@ mod tests {
     fn single_push_back_is_head_and_tail() {
         let mut list = LinkedList::new();
         let slot = list.push_back(1);
-        assert_eq!(list.head, slot.index);
-        assert_eq!(list.tail, slot.index);
+        assert_eq!(list.head, Some(slot.index));
+        assert_eq!(list.tail, Some(slot.index));
         assert_order(&list, &[1]);
     }
 
@@ -341,9 +399,9 @@ mod tests {
     #[test]
     fn store_reuses_a_free_slot_before_growing() {
         let mut list = LinkedList::new();
-        list.push_back(1);
+        let first = list.push_back(1);
         list.push_back(2);
-        list.free.push(0);
+        list.remove(first);
         let slot = list.store(Node::new(None, None, 9));
         assert_eq!(slot.index, 0);
         assert_eq!(slot.generation, Generation(1));
@@ -628,7 +686,7 @@ mod tests {
         let stale = list.push_back(1);
         list.remove(stale);
         list.push_back(2);
-        assert_eq!(list.head, stale.index);
+        assert_eq!(list.head, Some(stale.index));
         assert_eq!(list.move_to_front(stale), None);
     }
 
@@ -723,7 +781,7 @@ mod tests {
         let stale = list.push_back(1);
         list.remove(stale);
         list.push_back(2);
-        assert_eq!(list.tail, stale.index);
+        assert_eq!(list.tail, Some(stale.index));
         assert_eq!(list.move_to_back(stale), None);
     }
 
@@ -742,5 +800,198 @@ mod tests {
         list.remove(s[1]);
         list.move_to_back(s[0]);
         assert_order(&list, &[4, 3, 2, 0]);
+    }
+
+    #[test]
+    fn pop_front_on_empty_returns_none() {
+        let mut list: LinkedList<i32> = LinkedList::new();
+        assert_eq!(list.pop_front(), None);
+        assert_order(&list, &[]);
+    }
+
+    #[test]
+    fn pop_back_on_empty_returns_none() {
+        let mut list: LinkedList<i32> = LinkedList::new();
+        assert_eq!(list.pop_back(), None);
+        assert_order(&list, &[]);
+    }
+
+    #[test]
+    fn pop_front_takes_the_head() {
+        let mut list = LinkedList::new();
+        for v in 1..=3 {
+            list.push_back(v);
+        }
+        assert_eq!(list.pop_front(), Some(1));
+        assert_order(&list, &[2, 3]);
+    }
+
+    #[test]
+    fn pop_back_takes_the_tail() {
+        let mut list = LinkedList::new();
+        for v in 1..=3 {
+            list.push_back(v);
+        }
+        assert_eq!(list.pop_back(), Some(3));
+        assert_order(&list, &[1, 2]);
+    }
+
+    #[test]
+    fn pop_front_of_the_only_node_empties_the_list() {
+        let mut list = LinkedList::new();
+        list.push_back(1);
+        assert_eq!(list.pop_front(), Some(1));
+        assert_order(&list, &[]);
+        assert_eq!(list.pop_front(), None);
+    }
+
+    #[test]
+    fn pop_back_of_the_only_node_empties_the_list() {
+        let mut list = LinkedList::new();
+        list.push_back(1);
+        assert_eq!(list.pop_back(), Some(1));
+        assert_order(&list, &[]);
+        assert_eq!(list.pop_back(), None);
+    }
+
+    #[test]
+    fn pops_drain_from_both_ends() {
+        let mut list = LinkedList::new();
+        for v in 1..=5 {
+            list.push_back(v);
+        }
+        assert_eq!(list.pop_front(), Some(1));
+        assert_eq!(list.pop_back(), Some(5));
+        assert_eq!(list.pop_front(), Some(2));
+        assert_eq!(list.pop_back(), Some(4));
+        assert_order(&list, &[3]);
+        assert_eq!(list.pop_back(), Some(3));
+        assert_order(&list, &[]);
+    }
+
+    #[test]
+    fn popped_slots_are_freed_and_reused() {
+        let mut list = LinkedList::new();
+        let a = list.push_back(1);
+        let b = list.push_back(2);
+        list.pop_front();
+        list.pop_back();
+        assert_eq!(list.free.len(), 2);
+        let c = list.push_back(3);
+        let d = list.push_back(4);
+        assert_eq!(list.nodes.len(), 2);
+        let mut reused = vec![c.index, d.index];
+        reused.sort();
+        assert_eq!(reused, vec![a.index, b.index]);
+        assert_order(&list, &[3, 4]);
+    }
+
+    #[test]
+    fn popped_handles_go_stale() {
+        let mut list = LinkedList::new();
+        let a = list.push_back(1);
+        let b = list.push_back(2);
+        list.pop_front();
+        list.pop_back();
+        assert_eq!(list.get(a), None);
+        assert_eq!(list.get(b), None);
+        assert_eq!(list.remove(a), None);
+        assert_eq!(list.move_to_front(b), None);
+        let fresh = list.push_back(3);
+        assert_eq!(list.get(a), None);
+        assert_eq!(list.get(b), None);
+        assert_eq!(list.get(fresh), Some(&3));
+        assert_order(&list, &[3]);
+    }
+
+    #[test]
+    fn pops_after_moves_follow_the_new_order() {
+        let mut list = LinkedList::new();
+        let a = list.push_back(1);
+        list.push_back(2);
+        let c = list.push_back(3);
+        list.move_to_front(c);
+        list.move_to_back(a);
+        assert_order(&list, &[3, 2, 1]);
+        assert_eq!(list.pop_front(), Some(3));
+        assert_eq!(list.pop_back(), Some(1));
+        assert_order(&list, &[2]);
+    }
+
+    #[test]
+    fn new_list_has_no_head_or_tail() {
+        let list: LinkedList<i32> = LinkedList::new();
+        assert_eq!(list.head, None);
+        assert_eq!(list.tail, None);
+    }
+
+    #[test]
+    fn ends_point_at_the_first_and_last_nodes() {
+        let mut list = LinkedList::new();
+        let a = list.push_back(1);
+        list.push_back(2);
+        let c = list.push_back(3);
+        assert_eq!(list.head, Some(a.index));
+        assert_eq!(list.tail, Some(c.index));
+        assert_eq!(list.head(), a.index);
+        assert_eq!(list.tail(), c.index);
+    }
+
+    #[test]
+    fn removing_the_ends_moves_head_and_tail_inward() {
+        let mut list = LinkedList::new();
+        let a = list.push_back(1);
+        let b = list.push_back(2);
+        let c = list.push_back(3);
+        list.remove(a);
+        assert_eq!(list.head, Some(b.index));
+        list.remove(c);
+        assert_eq!(list.tail, Some(b.index));
+        assert_eq!(list.head, list.tail);
+    }
+
+    #[test]
+    fn removing_the_only_node_clears_head_and_tail() {
+        let mut list = LinkedList::new();
+        let a = list.push_back(1);
+        list.remove(a);
+        assert_eq!(list.head, None);
+        assert_eq!(list.tail, None);
+    }
+
+    #[test]
+    fn popping_the_only_node_clears_head_and_tail() {
+        let mut list = LinkedList::new();
+        list.push_back(1);
+        list.pop_front();
+        assert_eq!((list.head, list.tail), (None, None));
+        list.push_back(2);
+        list.pop_back();
+        assert_eq!((list.head, list.tail), (None, None));
+    }
+
+    #[test]
+    fn refilling_after_emptying_sets_both_ends_again() {
+        let mut list = LinkedList::new();
+        let a = list.push_back(1);
+        list.remove(a);
+        let b = list.push_front(2);
+        assert_eq!(list.head, Some(b.index));
+        assert_eq!(list.tail, Some(b.index));
+        assert_order(&list, &[2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "head on empty")]
+    fn head_on_an_empty_list_panics() {
+        let list: LinkedList<i32> = LinkedList::new();
+        list.head();
+    }
+
+    #[test]
+    #[should_panic(expected = "tail on empty")]
+    fn tail_on_an_empty_list_panics() {
+        let list: LinkedList<i32> = LinkedList::new();
+        list.tail();
     }
 }
