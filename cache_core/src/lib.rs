@@ -5,6 +5,6 @@ pub enum InsertOutcome<T> {
     Inserted,
     /// The key was already cached; holds its previous value.
     Replaced(T),
-    /// The key was new and the cache was full; holds the least recently used value that was dropped.
+    /// The key was new and the cache was full; holds the value dropped to make room.
     Evicted(T),
 }
